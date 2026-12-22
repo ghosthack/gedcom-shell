@@ -29,7 +29,7 @@ final class ShowCommand implements Command {
         return """
                 show [-r] [PATH...]
 
-                Shows every recorded fact, the families the person belongs to, notes
+                Shows every recorded fact in date order, the families the person belongs to, notes
                 and change date. With no PATH, shows the current location; at the
                 root, summarises the file (encoding, counts, date range, warnings).
 
@@ -66,7 +66,7 @@ final class ShowCommand implements Command {
         title(out, p.name().display(), p.key(), s);
         names(out, p, s);
         field(out, "Sex", switch (p.sex()) { case MALE -> "male"; case FEMALE -> "female"; default -> "unknown"; }, s);
-        for (var e : p.events()) event(out, e, s, ctx);
+        for (var e : chronological(p.events())) event(out, e, s, ctx);
         age(p).ifPresent(a -> field(out, "Age", a, s));
         externalIds(out, p.node(), s);
 
@@ -89,7 +89,7 @@ final class ShowCommand implements Command {
             f.partnerOf(p.id()).flatMap(g::person).ifPresentOrElse(
                     x -> relative(out, "spouse", x, s),
                     () -> line(out, "spouse", s.dim("(unknown)"), s));
-            for (var e : f.events()) event(out, e, s, ctx);
+            for (var e : chronological(f.events())) event(out, e, s, ctx);
             f.children().stream().flatMap(id -> g.person(id).stream())
                     .forEach(x -> relative(out, x.sex() == Person.Sex.FEMALE ? "daughter" : x.sex() == Person.Sex.MALE ? "son" : "child", x, s));
         }
@@ -105,7 +105,7 @@ final class ShowCommand implements Command {
         title(out, ctx.fs().familyTitle(f), f.key(), s);
         f.husband().flatMap(g::person).ifPresent(x -> relative(out, "husband", x, s));
         f.wife().flatMap(g::person).ifPresent(x -> relative(out, "wife", x, s));
-        for (var e : f.events()) event(out, e, s, ctx);
+        for (var e : chronological(f.events())) event(out, e, s, ctx);
         externalIds(out, f.node(), s);
         if (!f.children().isEmpty()) {
             out.append('\n').append(s.heading("Children")).append('\n');
@@ -306,6 +306,36 @@ final class ShowCommand implements Command {
             var text = date.map(d -> (d.value() + " " + d.text("TIME")).strip()).orElse("");
             if (!text.isEmpty()) out.append('\n').append(s.dim("changed " + text)).append('\n');
         });
+    }
+
+    /// Events in date order. Within a year, christening follows birth and
+    /// burial follows death whatever else the dates say (`BIRT 1850` before
+    /// `CHR 3 JUN 1850`, `DEAT 12 MAR 1900` before `BURI 1900`). Events with
+    /// no year keep their place in the file and the dated ones are sorted
+    /// into the places left. Events with the same date keep file order.
+    static List<Event> chronological(List<Event> events) {
+        var dated = events.stream().filter(e -> e.date().hasYear()).sorted(BY_DATE).iterator();
+        var out = new java.util.ArrayList<Event>(events.size());
+        for (var e : events) out.add(e.date().hasYear() ? dated.next() : e);
+        return out;
+    }
+
+    private static final java.util.Comparator<Event> BY_DATE = java.util.Comparator
+            .comparingInt((Event e) -> e.date().year())
+            .thenComparingInt(e -> stage(e.tag()))
+            .thenComparingInt(e -> e.date().month())
+            .thenComparingInt(e -> e.date().day());
+
+    /// Where an event falls within its year: birth and christening first,
+    /// then the rest of a life, then death, then burial and probate.
+    private static int stage(String tag) {
+        return switch (tag) {
+            case "BIRT" -> 0;
+            case "CHR", "BAPM" -> 1;
+            case "DEAT" -> 3;
+            case "BURI", "CREM", "PROB" -> 4;
+            default -> 2;
+        };
     }
 
     /// Age at death (or "~N" when only years are known). Living people get
